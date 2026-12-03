@@ -364,7 +364,10 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
             
             // Regions need to overlap by 2 so block populators
             // and lighting can run. (edge chunks wont work in either)
-            int overlap = 2;
+            // Lakuna fix (BukkitDev issue #6): the author diagnosed that an overlap of 2
+            // leaves grid-like artifacts (snow cover, trees) after destroy-and-regenerate
+            // because populators need a wider already-generated rim; 4 is the fixed value.
+            int overlap = 4;
             
             int zNext = zStart;
             int xNext = xStart;
