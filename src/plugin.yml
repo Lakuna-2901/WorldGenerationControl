@@ -1,6 +1,7 @@
 name: WorldGenerationControl
 main: net.pointysoftware.worldgenerationcontrol.WorldGenerationControl
-version: 2.6
+version: 2.6-lakuna.1
+api-version: '1.21'
 author: john@pointysoftware.net
 
 permissions:

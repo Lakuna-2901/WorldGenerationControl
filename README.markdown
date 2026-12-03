@@ -270,3 +270,18 @@ License
    You should have received a copy of the GNU General Public License
    along with this program; if not, write to the Free Software Foundation,
    Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
+
+## Paper 1.21.1 port (lakuna)
+
+Ported to Paper 1.21.1 / Java 21 (version 2.6-lakuna.1). The queued
+chunk pre-generation works as before. Changes made while porting:
+
+- The CraftBukkit internals the original relied on are gone: the
+  NextTickList flush hack, the forced world save poking, and the
+  obfuscated NMS lighting fix (initLighting/recheckGaps). Modern Paper
+  computes chunk lighting during generation and loading, so the
+  /lighting option is still accepted but no longer needs to do anything.
+- API adaptations: getOnlinePlayers() size, and the 3-arg
+  World.unloadChunk(x, z, save) form.
+- Maven build added (original layout kept: sources and plugin.yml in
+  src/).

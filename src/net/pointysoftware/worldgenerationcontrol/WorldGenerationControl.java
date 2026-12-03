@@ -21,15 +21,10 @@
 
 package net.pointysoftware.worldgenerationcontrol;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-
 import java.util.logging.Logger;
 import java.util.Iterator;
 import java.util.HashMap;
 import java.util.ArrayList;
-import java.util.TreeSet;
 import java.util.ArrayDeque;
 import java.util.regex.Pattern;
 import java.util.regex.Matcher;
@@ -58,16 +53,9 @@ import org.bukkit.command.CommandSender;
 
 import org.bukkit.scheduler.BukkitScheduler;
 
-// Plugin *Does not* require craftbukkit, but lighting wont be available
-// otherwise as Bukkit doesn't currently provide the right calls.
-// (Our old method was a hack that relied on CraftBukkit quirks anyway)
-import org.bukkit.craftbukkit.CraftChunk;
-// This is used by checkCWTickList to work around a CW bug
-import org.bukkit.craftbukkit.CraftWorld;
-
 public class WorldGenerationControl extends JavaPlugin implements Runnable
 {
-    private final static String VERSION = "2.6";
+    private final static String VERSION = "2.6-lakuna.1";
     
     public enum GenerationSpeed
     {
@@ -118,55 +106,13 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
         private boolean onlywhenempty = false;
         private long lastnag = 0;
         private long lastdebugnag = 0;
-        private TreeSet ticklist = null;
         private long memwait = -1;
-        private boolean iscraftbukkit = false;
         private boolean forcekeepup = false;
         public GenerationRegion(World world)
         {
             this.world = world;
-            this.iscraftbukkit = this.world instanceof CraftWorld;
             this.setSpeed(GenerationSpeed.NORMAL);
             
-            if (this.iscraftbukkit)
-            {
-                // Find ticklist handle
-                Class cw;
-                try
-                {
-                    cw = ((CraftWorld)this.world).getHandle().getClass().forName("net.minecraft.server.World");
-                }
-                catch (ClassNotFoundException e) { cw = null; }
-                if (cw != null)
-                {
-                    Field fields[] = cw.getDeclaredFields();
-                    for (int i = 0; i < fields.length; i++)
-                    {
-                        // The ticklist is a private treeset. With a whitelist
-                        // of what variable names it may be, and the fact that
-                        // no other TreeSets exist in world, this is pretty
-                        // safe.
-                        // 1.2.3 - H
-                        // b1.9p5 through 1.1: K
-                        // b1.8.1 - N
-                        // No other treesets in the world fields, so this is pretty safe.
-			// FIXME in 1.3.1 CB this is a (protected) "chunkTickList", a org.bukkit.craftbukkit.util.LongHashset (FFS)
-			//       - It has a .size() we'll need to grab...
-                        if (fields[i].getName() == "K" || fields[i].getName() == "H" || fields[i].getName() == "N")
-                        {
-                            fields[i].setAccessible(true);
-                            Object f;
-                            try { f = fields[i].get(((CraftWorld)this.world).getHandle()); }
-                            catch (IllegalAccessException e) { continue; }
-                            if (f instanceof TreeSet)
-                            {
-                                ticklist = (TreeSet)f;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
         }
         public void setForceKeepup(boolean v) { this.forcekeepup = v; }
         public void setDebug(boolean v) { this.debug = v; }
@@ -202,9 +148,7 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
             long freemem = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory();
             String memstr = String.format("%.02f", 100*pctusedmem) + "% memory in use, " + String.format("%.02f", (double)freemem/(1024*1024)) + "MiB free";
             String elapsed = since < 0 ? "" : String.format("%.2f", (double)(System.nanoTime() - since) / 1000000) + "ms elapsed. ";
-            // It'll always be 0 in allatonce mode since we force-clean it --v
-            int ticksize = ticklist != null ? ticklist.size() : 0;
-            String tickstr = ticksize > 0 ? " - NextTickList at " + ticksize + " entries" : "";
+            String tickstr = "";
             statusMsg("-- " + elapsed + world.getLoadedChunks().length + " chunks now loaded - " + memstr + tickstr);
         }
         
@@ -226,41 +170,6 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
 
             if (this.forcekeepup)
             {
-                if (this.iscraftbukkit)
-                {
-                    // See if this is CraftBukkit and we can fix the NextTickList leak
-                    // otherwise it can mean lots of useless idle time while the server
-                    // catches up slowly, see: https://github.com/Bukkit/CraftBukkit/pull/501
-                    if (this.ticklist != null)
-                    {
-                        try
-                        {
-                            // Flush the list
-                            // In CB1.1 processing will ramp up as the list grows to 5% of the list per tick
-                            // but equilibrium isn't reached until the millions, so this is still of use for
-                            // users with memory concerns.
-                            // FIXME We shouldn't be linking directly against CraftWorld here
-                            while (ticklist.size() > (this.speed == GenerationSpeed.ALLATONCE ? 0 : 200000))
-                                ((CraftWorld)this.world).getHandle().a(true);
-                        }
-                        catch(Exception e)
-                        {
-                            // Probably CB version mismatch.
-                            if (debug) statusMsg("-- Warning: Failed to force server to keep up on ticklist processing. Probably unknown CraftBukkit version :(");
-                        }
-                    }
-                    // In 1.9+ the async chunk loader takes its sweet fuckin' time
-                    try
-                    {
-                        ((CraftWorld)this.world).getHandle().save(true, null);
-                        ((CraftWorld)this.world).getHandle().saveLevel();
-                    }
-                    catch (Exception e)
-                    {
-                        statusMsg("Warning: Unrecognized CraftBukkit build, cannot force saving. Async chunk loader will slow things down!");
-                        this.iscraftbukkit = false;
-                    }
-                }
                 // With default java options, a moderately loaded server
                 // will simply not invoke the GC until it really needs
                 // to, meaning we can just sit above our memory limits
@@ -297,7 +206,7 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
                 this.memwait = -1;
             
             // Check for /onlyWhenEmpty
-            if (this.onlywhenempty && getServer().getOnlinePlayers().length > 0)
+            if (this.onlywhenempty && getServer().getOnlinePlayers().size() > 0)
                 nag = "Paused while players are present";
             
             // Status message
@@ -575,35 +484,13 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
         // *catch exceptions* if you don't want to assume we're running on compatible craftbukkit.
         public void fixLighting(boolean force)
         {
-            if (this.chunk == null) return;
-            
-            if (WorldGenerationControl.lightingFixMethod instanceof Method)
-            {
-                // initLighting 'resets' the lighting for a chunk, doing fast lighting on everything and marking them all as needing full lighting
-                // Don't do it on chunks without their adjacents loaded, since the h() will then fail to fix them and we're actually breaking
-                // potentially good lighting.
-                
-                net.minecraft.server.Chunk rawchunk = ((CraftChunk)this.chunk).getHandle();
-
-		// We skip the edge chunks - with overlap=2, they will be a non-edge chunk in at least one region,
-		// where we can also guarantee their peers are loaded for proper loading
-                if (force && !this.edge)
-                {
-                    rawchunk.initLighting();
-		    try
-		    {
-			WorldGenerationControl.lightingFixMethod.invoke(rawchunk);
-		    }
-		    catch (Exception e)
-		    {
-			// This shouldn't happen, as we checked access earlier.
-			statusMsg("ERROR: Lighting failure. /lighting will not function - likely due to an unsupported CraftBukkit version");
-		        WorldGenerationControl.lightingFixMethod = null;
-		    }
-                }
-            }
+            // Port note (Paper 1.21.1): the original implementation poked at
+            // obfuscated NMS chunk methods (initLighting / recheckGaps) that
+            // no longer exist. Modern Paper computes chunk lighting as part
+            // of generation and loading, so there is nothing left to do
+            // here; the /lighting option is still accepted for compatibility.
         }
-        
+
         public void load() { this.load(false); }
         public void load(boolean regenerateChunk)
         {
@@ -634,7 +521,7 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
         public void unload(boolean force)
         {
             if (this.world.isChunkLoaded(this.x, this.z))
-                this.world.unloadChunk(x, z, !force, !force);
+                this.world.unloadChunk(x, z, !force);
         }
     }
     
@@ -715,8 +602,6 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
     private Logger logger = Bukkit.getLogger();
     private GenerationRegion currentRegion;
     private Runtime runtime = Runtime.getRuntime();
-    private static Method lightingFixMethod = null;
-    private boolean lightingRequiresForce = false;
     private ArrayDeque<GenerationRegion> pendingRegions = new ArrayDeque<GenerationRegion>();
     private int taskId = 0;
     private boolean quitAfter = false;
@@ -725,48 +610,6 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
     {
         statusMsg("v"+VERSION+" Loaded");
         
-        if (WorldGenerationControl.lightingFixMethod == null)
-        {
-            // Find lighting fix method
-            // pre 1.0: h() calls i() (private) which relights all x/z columns
-	    //          marked as needing full lighting
-            // Post 1.0: i() is public and calls k()
-	    // 1.3+ This function is removed, but a new function, 'recheckGaps',
-	    //      exists to reprocess lighting for the chunk, which is
-	    //      obfuscated to private q()
-	    String names[] = { "i", "k", "q" };
-	    
-            Class cc;
-            try
-            {
-                cc = Class.forName("net.minecraft.server.Chunk");
-		for (String n:names)
-		{
-		    try
-		    {
-			Method m = cc.getDeclaredMethod(n);
-			if ((m.getModifiers() & Modifier.PRIVATE) != 0)
-			{
-			    m.setAccessible(true); // bad touch!
-			    WorldGenerationControl.lightingFixMethod = m;
-			    statusMsg("Found lighting fix method '"+n+"'");
-			    // 1.3+ doesn't initialize lighting on new chunks at all, meaning calling
-			    // initLighting is required prior to get any lighting, so until we're smarter about
-			    // detecting this, always require force here
-			    if (n == "q")
-				this.lightingRequiresForce = true;
-			    break;
-			}
-		    }
-		    catch (Exception e) {} // various method not found exceptions
-		}
-            }
-            catch (Exception e) {} // Failed to find class
-	    if (WorldGenerationControl.lightingFixMethod == null)
-	    {
-		statusMsg("WARNING: Failed to find lighting fix method, /lighting will not work for this CB build");
-	    }    
-        }
     }
     
     // Send a status message to all players
@@ -943,7 +786,7 @@ public class WorldGenerationControl extends JavaPlugin implements Runnable
                     lighting = GenerationLighting.EXTREME;
                 else if (lightswitch.equals("true") || lightswitch.equals("normal"))
 		{
-		    lighting = this.lightingRequiresForce ? GenerationLighting.EXTREME : GenerationLighting.NORMAL;
+		    lighting = GenerationLighting.NORMAL;
 		}
                 else
                 {
